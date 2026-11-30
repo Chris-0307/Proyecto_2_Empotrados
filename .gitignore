@@ -1,0 +1,22 @@
+# Todo lo que genera Quartus/Platform Designer va en hw/build/ y no se versiona
+hw/build/
+*.qws
+*.bak
+.qsys_edit/
+db/
+incremental_db/
+
+# Archivos generados por el reproductor
+/sw/player
+/sw/*.wav
+/prueba.txt
+
+# Archivos generados al compilar drivers
+/sw/drivers/*.o
+/sw/drivers/*.ko
+/sw/drivers/*.mod.c
+/sw/drivers/.*.cmd
+/sw/drivers/.tmp_versions/
+/sw/drivers/Module.symvers
+/sw/drivers/modules.order
+/sw/player_v4
