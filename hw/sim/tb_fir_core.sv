@@ -1,15 +1,34 @@
 `timescale 1ns/1ps
 
-// Testbench autocontenido del FIR de 31 taps (un canal).
-// Ejecutar desde la raiz del repo para que $readmemh encuentre el archivo .mem.
+// =============================================================================
+// Modulo: tb_fir_core (Testbench)
+// Descripcion:
+//   Banco de pruebas autocontenido para verificar `fir_core` (filtro FIR de
+//   31 taps, 1 canal, coeficientes Q1.15). Compara cada muestra de salida del
+//   DUT contra un modelo de referencia en punto fijo de 64 bits.
+//
+// Pruebas ejecutadas:
+//   0. Integridad de la tabla de coeficientes (sin X y suma == 32768 = 1.0).
+//   1. Respuesta al impulso + retencion por backpressure (stall_cycles = 4).
+//   2. Respuesta a senal DC positiva (+10000) y negativa (-10000).
+//   3. Valores extremos (+32767 / -32768), alternancia y datos pseudoaleatorios.
+//   4. Caracterizacion en frecuencia (pasa-bajos): ganancia alta a 1 kHz y
+//      fuerte atenuacion a 12 kHz (Fs = 44.1 kHz).
+//
+// Nota de ejecucion:
+//   Ejecutar desde la raiz del repositorio (o via hw/sim/run_fir.sh) para que
+//   $readmemh resuelva correctamente "hw/ip/audio_dsp/fir_coeffs.mem".
+// =============================================================================
 module tb_fir_core;
     localparam integer NUM_TAPS = 31;
     localparam real PI = 3.14159265358979323846;
-    localparam real FS = 44100.0;
+    localparam real FS = 44100.0; // Frecuencia de muestreo de referencia (Hz)
 
+    // Reloj de 100 MHz (periodo 10 ns)
     logic clk = 1'b0;
-    always #5 clk = ~clk;  // 100 MHz
+    always #5 clk = ~clk;
 
+    // Senales de interfaz hacia el DUT
     logic rst_n = 1'b0;
     logic in_valid = 1'b0;
     logic in_ready;
@@ -18,10 +37,12 @@ module tb_fir_core;
     logic out_ready = 1'b0;
     logic signed [15:0] out_sample;
 
+    // Estado del modelo de referencia (golden model)
     logic signed [15:0] coeffs [0:NUM_TAPS-1];
     logic signed [15:0] ref_history [0:NUM_TAPS-1];
     integer tests_passed = 0;
 
+    // Instancia del dispositivo bajo prueba (DUT)
     fir_core #(.NUM_TAPS(NUM_TAPS)) dut (
         .clk(clk),
         .rst_n(rst_n),
@@ -35,12 +56,14 @@ module tb_fir_core;
 
     initial $readmemh("hw/ip/audio_dsp/fir_coeffs.mem", coeffs);
 
-    // Evita que la simulacion quede bloqueada si el DUT no responde.
+    // Watchdog: aborta la simulacion si el DUT se queda bloqueado.
     initial begin
         #10000000;
         $fatal(1, "TIMEOUT: el testbench no termino");
     end
 
+    // Aplica reset al DUT y limpia el historial del modelo de referencia,
+    // verificando que el DUT arranque en IDLE (in_ready=1, out_valid=0).
     task automatic reset_test;
         integer j;
         begin
@@ -61,7 +84,7 @@ module tb_fir_core;
     endtask
 
     // Modelo de referencia independiente del estado interno del DUT:
-    // convolucion de 31 muestras + desplazamiento Q1.15 + saturacion.
+    // convolucion exacta de 31 muestras + desplazamiento Q1.15 + saturacion.
     task automatic calculate_expected(
         input integer sample,
         output integer expected
@@ -88,6 +111,9 @@ module tb_fir_core;
         end
     endtask
 
+    // Envia una muestra al DUT, espera out_valid, compara con el modelo de
+    // referencia y opcionalmente aplica `stall_cycles` de backpressure antes
+    // de afirmar out_ready.
     task automatic send_and_check(
         input integer sample,
         input integer stall_cycles
