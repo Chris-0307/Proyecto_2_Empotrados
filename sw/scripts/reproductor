@@ -1,11 +1,16 @@
 #!/bin/sh
+# Script de servicio SysV (/etc/init.d/reproductor) para arranque automatico en la DE1-SoC.
+# Orquesta el orden critico: FPGA -> puentes HPS-FPGA -> driver buttons.ko -> player_v4.
 
 case "$1" in
     start)
+        # Detener el script inmediatamente si algun comando falla
         set -e
 
+        # Directorio donde residen el .rbf, buttons.ko, player_v4 y canciones/
         cd /home/root
 
+        # Evitar iniciar una segunda instancia si el reproductor ya esta corriendo
         if pidof player_v4 >/dev/null; then
             echo "El reproductor ya esta activo"
             exit 0
@@ -14,7 +19,7 @@ case "$1" in
         echo "Inicio del reproductor"
         cat /proc/uptime
 
-        # Comprobar archivos
+        # 1. Verificar que existan el bitstream, el driver, el binario y al menos un WAV
         test -s DE1_SoC_Reproductor.rbf
         test -f buttons.ko
         test -x player_v4
@@ -22,34 +27,36 @@ case "$1" in
         set -- canciones/*.wav
         test -f "$1"
 
-        # Descargar el driver si esta activo
+        # 2. Descargar el driver de botones si estaba cargado (para no dejar IRQs activas al reprogramar la FPGA)
         if grep -q '^buttons ' /proc/modules; then
             rmmod buttons
         fi
 
-        # Deshabilitar puentes
+        # 3. Deshabilitar los puentes HPS <-> FPGA antes de reprogramar la FPGA (evita cuelgues del bus)
         echo 0 > /sys/class/fpga-bridge/fpga2hps/enable
         echo 0 > /sys/class/fpga-bridge/hps2fpga/enable
         echo 0 > /sys/class/fpga-bridge/lwhps2fpga/enable
 
-        # Configurar FPGA
+        # 4. Cargar el diseno de hardware (.rbf) en la FPGA a traves del FPGA Manager (/dev/fpga0)
         echo "Configurando FPGA..."
         dd if=DE1_SoC_Reproductor.rbf of=/dev/fpga0 bs=1M
 
+        # Confirmar que la FPGA quedo operativa ("user mode")
         if [ "$(cat /sys/class/fpga/fpga0/status)" != "user mode" ]; then
             echo "ERROR: FPGA no configurada"
             exit 1
         fi
 
-        # Habilitar puentes
+        # 5. Habilitar los puentes para que el HPS pueda acceder a los registros MMIO y a VGA
         echo 1 > /sys/class/fpga-bridge/fpga2hps/enable
         echo 1 > /sys/class/fpga-bridge/hps2fpga/enable
         echo 1 > /sys/class/fpga-bridge/lwhps2fpga/enable
 
-        # Cargar driver
+        # 6. Insertar el modulo del kernel: registra la IRQ de KEY0..KEY3 y crea /dev/fpga_buttons
         insmod buttons.ko
 
-        # Iniciar reproductor
+        # 7. Lanzar player_v4 en segundo plano con ADC y VGA activados (variables de entorno)
+        #    y todas las pistas WAV encontradas, redirigiendo la salida a /tmp/reproductor.log
         PLAYER_ADC=1 PLAYER_VGA=1 ./player_v4 44100 canciones/*.wav \
             > /tmp/reproductor.log 2>&1 </dev/null &
 
@@ -58,6 +65,7 @@ case "$1" in
         ;;
 
     stop)
+        # Envia SIGTERM a player_v4; su manejador on_signal() pone stop=1 para cerrar limpiamente
         if pidof player_v4 >/dev/null; then
             kill $(pidof player_v4)
         fi

@@ -1,3 +1,11 @@
+// =============================================================================
+// Modulo: VGA_PLL (IP altera_pll generado por Quartus)
+// Descripcion:
+//   Sintetiza el reloj de pixel para el subsistema VGA a partir de CLOCK2_50:
+//     - outclk_0: 25 MHz (fase 0 ps) -> reloj de pixel para 640x480 @ 60 Hz
+//                                       (el framebuffer 320x240 se escala 2x)
+//     - locked:   indica PLL enganchado
+// =============================================================================
 `timescale 1 ps / 1 ps
 module VGA_PLL (
 		input  wire  refclk,   //  refclk.clk

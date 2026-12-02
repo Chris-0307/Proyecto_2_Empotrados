@@ -1,7 +1,29 @@
 
 
-// Top-level del reproductor de audio (Proyecto 2, CE-1113).
-// Basado en el DE1-SoC Computer de FPGAcademy (MIT).
+// =============================================================================
+// Modulo: DE1_SoC_Reproductor (Top-level FPGA)
+// Descripcion:
+//   Nivel superior del hardware del reproductor de audio para la tarjeta
+//   DE1-SoC (Proyecto 2, CE-1113 Sistemas Empotrados, TEC).
+//   Basado en el DE1-SoC Computer de FPGAcademy (licencia MIT), recortado a
+//   los perifericos requeridos por el reproductor.
+//
+// Arquitectura principal:
+//   - System_PLL_100 : genera el reloj de sistema (100 MHz) y DRAM_CLK desde
+//                      CLOCK_50; su senal `locked` libera el reset del SoC.
+//   - VGA_PLL        : genera el reloj de pixel VGA (25 MHz) desde CLOCK2_50.
+//   - seg7_bcd (x4)  : decodifica en hardware los 4 digitos BCD (MM:SS) que
+//                      escribe el HPS hacia HEX3..HEX0; HEX4 y HEX5 se apagan.
+//   - Computer_System: sistema Platform Designer (Qsys) con el HPS Cortex-A9,
+//                      subsistemas de audio (WM8731), VGA, ADC (AD7928),
+//                      GPIO (LEDs, SW, KEY, Time_BCD), timer y filtro FIR.
+//
+// Notas de pines:
+//   - Se conservan las declaraciones de pines estandar de la DE1-SoC para
+//     mantener compatibilidad con el archivo de asignacion de pines (.qsf).
+//   - Los pulsadores KEY[3:0] son activos en bajo en la placa; se invierten
+//     al entrar al SoC (~KEY[3:0]) para trabajar con logica activa en alto.
+// =============================================================================
 module DE1_SoC_Reproductor (
 	////////////////////////////////////
 	// FPGA Pins
@@ -359,27 +381,32 @@ output					HPS_USB_STP;
 //  REG/WIRE declarations
 //=======================================================
 
-wire						system_clock;
-wire						system_clock_locked;
-wire						vga_clock;
-wire						vga_clock_locked;
+// Relojes internos y senales de enganche generados por los PLL
+wire						system_clock;			// 100 MHz para la logica del SoC
+wire						system_clock_locked;	// 1 cuando System_PLL_100 esta estable
+wire						vga_clock;				// 25 MHz para el controlador VGA
+wire						vga_clock_locked;		// 1 cuando VGA_PLL esta estable
 
-// MM:SS en BCD que escribe el software: [15:12]=decenas de minuto,
-// [11:8]=unidades de minuto, [7:4]=decenas de segundo, [3:0]=unidades.
-// La decodificacion a segmentos se hace en hardware (seg7_bcd.v).
+// Tiempo MM:SS en formato BCD escrito por el software en el PIO Time_BCD:
+//   [15:12] = decenas de minuto  -> HEX3
+//   [11: 8] = unidades de minuto -> HEX2
+//   [ 7: 4] = decenas de segundo -> HEX1
+//   [ 3: 0] = unidades de segundo-> HEX0
+// La decodificacion a 7 segmentos se realiza en hardware (seg7_bcd.v).
 wire			[15: 0]	time_bcd;
 
-seg7_bcd D0 (.bcd(time_bcd[ 3: 0]), .seg(HEX0));
-seg7_bcd D1 (.bcd(time_bcd[ 7: 4]), .seg(HEX1));
-seg7_bcd D2 (.bcd(time_bcd[11: 8]), .seg(HEX2));
-seg7_bcd D3 (.bcd(time_bcd[15:12]), .seg(HEX3));
-assign HEX4 = 7'h7F;	// apagados (segmentos activos en bajo)
+seg7_bcd D0 (.bcd(time_bcd[ 3: 0]), .seg(HEX0));	// Unidades de segundo
+seg7_bcd D1 (.bcd(time_bcd[ 7: 4]), .seg(HEX1));	// Decenas de segundo
+seg7_bcd D2 (.bcd(time_bcd[11: 8]), .seg(HEX2));	// Unidades de minuto
+seg7_bcd D3 (.bcd(time_bcd[15:12]), .seg(HEX3));	// Decenas de minuto
+assign HEX4 = 7'h7F;	// Displays no utilizados apagados (activos en bajo)
 assign HEX5 = 7'h7F;
 
 //=======================================================
 //  Structural coding
 //=======================================================
 
+// PLL principal: 50 MHz -> 100 MHz (sistema) y 100 MHz desfasado (SDRAM)
 System_PLL_100 System_PLL (
 	.refclk		(CLOCK_50),
 	.rst			(1'b0),
@@ -388,6 +415,7 @@ System_PLL_100 System_PLL (
 	.locked		(system_clock_locked)
 );
 
+// PLL de video: 50 MHz -> 25 MHz (reloj de pixel para VGA 640x480 @ 60 Hz)
 VGA_PLL VGA_PLL (
 	.refclk		(CLOCK2_50),
 	.rst			(1'b0),
@@ -395,23 +423,24 @@ VGA_PLL VGA_PLL (
 	.locked		(vga_clock_locked)
 );
 
+// Instancia del sistema Qsys (HPS + perifericos FPGA + filtro FIR)
 Computer_System The_System (
 	////////////////////////////////////
 	// FPGA Side
 	////////////////////////////////////
 
-	// Global signals
+	// Relojes y resets globales (sys_clk_reset_n se libera al enganchar el PLL)
 	.sys_clk_ref_clk			(system_clock),
 	.sys_clk_reset_n			(system_clock_locked),
 	.vga_clk_ref_clk			(vga_clock),
 	.vga_clk_reset_n			(1'b1),
 
 
-	// AV Config
+	// Bus I2C para configuracion del codec de audio WM8731
 	.av_config_SCLK							(FPGA_I2C_SCLK),
 	.av_config_SDAT							(FPGA_I2C_SDAT),
 
-	// Audio Subsystem
+	// Subsistema de audio (PLL interno usa CLOCK3_50 para generar AUD_XCK)
 	.audio_pll_ref_clk_clk					(CLOCK3_50),
 	.audio_pll_ref_reset_reset				(1'b0),
 	.audio_pll_clk_clk						(AUD_XCK),
@@ -421,19 +450,19 @@ Computer_System The_System (
 	.audio_DACDAT							(AUD_DACDAT),
 	.audio_DACLRCK							(AUD_DACLRCK),
 
-	// Slider Switches
+	// Interruptores deslizantes (seleccion de filtro / modo)
 	.slider_switches_export					(SW),
 
-	// Pushbuttons
+	// Pulsadores KEY[3:0]: se invierten porque en la DE1-SoC son activos en bajo
 	.pushbuttons_export						(~KEY[3:0]),
 
-	// LEDs
+	// LEDs rojos (estado de reproduccion: play / pausa / stop)
 	.leds_export								(LEDR),
 	
-	// Tiempo MM:SS en BCD
+	// Tiempo MM:SS en BCD hacia los decodificadores seg7_bcd
 	.time_bcd_export							(time_bcd),
 
-	// VGA Subsystem
+	// Salida de video VGA (DAC ADV7123)
 	.vga_CLK										(VGA_CLK),
 	.vga_BLANK									(VGA_BLANK_N),
 	.vga_SYNC									(VGA_SYNC_N),
@@ -492,6 +521,7 @@ Computer_System The_System (
 	// Accelerometer
 	.hps_io_hps_io_gpio_inst_GPIO61	(HPS_GSENSOR_INT),
 
+	// ADC (AD7928 en el lado FPGA, usado para leer el potenciometro de volumen)
 	.adc_sclk                        (ADC_SCLK),
 	.adc_cs_n                        (ADC_CS_N),
 	.adc_dout                        (ADC_DOUT),

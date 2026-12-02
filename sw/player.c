@@ -45,6 +45,7 @@ static const char *filters[] = {"Bypass", "Pasa-bajos FIR (HW)", "Pasa-altos", "
 enum { PLAYING, PAUSED, STOPPED };
 enum { FINISHED, NEXT, PREVIOUS, RESTART, ERROR };
 
+/* Descriptores y metadatos extraidos de la cabecera de un archivo WAV. */
 struct wav {
     unsigned rate, channels, bits, format;
     uint32_t size;
@@ -52,14 +53,25 @@ struct wav {
     char title[80], artist[80], album[80];
 };
 
+/* Convierte 2 bytes en formato little-endian a un entero sin signo de 16 bits. */
 static unsigned le16(const unsigned char *b)
 {
     return b[0] | (unsigned)b[1] << 8;
 }
+
+/* Convierte 4 bytes en formato little-endian a un entero sin signo de 32 bits. */
 static uint32_t le32(const unsigned char *b)
 {
     return le16(b) | (uint32_t)le16(b+2) << 16;
 }
+
+/*
+ * Lee y valida la cabecera de un archivo WAV (RIFF/WAVE).
+ * Recorre los chunks para obtener el formato ("fmt "), los datos de audio ("data")
+ * y metadatos opcionales ("LIST"/"INFO": titulo, artista y album).
+ * Solo acepta PCM de 16 bits, mono/estereo a 8000, 16000 o 44100 Hz.
+ * Si tiene exito, posiciona el archivo al inicio de las muestras y retorna 0.
+ */
 static int read_wav(FILE *f, struct wav *w)
 {
     unsigned char b[16];
@@ -75,14 +87,17 @@ static int read_wav(FILE *f, struct wav *w)
         if (pos < 0 || (uint64_t)n + (n&1u) > (uint64_t)(end-pos)) return -1;
         long next = pos + n + (n&1u);
         if (!memcmp(b,"fmt ",4)) {
+            /* Formato de audio: codec, canales, frecuencia y bits por muestra. */
             if (n < 16 || fread(b,1,16,f) != 16) return -1;
             w->format = le16(b); w->channels = le16(b+2);
             w->rate = le32(b+4); w->bits = le16(b+14);
             if (le16(b+12) != w->channels * 2) return -1;
             fmt = 1;
         } else if (!memcmp(b,"data",4) && !data) {
+            /* Posicion y tamano en bytes del bloque de muestras PCM. */
             w->data = pos; w->size = n; data = 1;
         } else if (!memcmp(b,"LIST",4) && n >= 4 && fread(b,1,4,f)==4 && !memcmp(b,"INFO",4)) {
+            /* Subchunks de metadatos opcionales: titulo, artista y album. */
             long list_end = pos+n;
             while (list_end-ftell(f) >= 8 && fread(b,1,8,f)==8) {
                 uint32_t len = le32(b+4);
@@ -102,11 +117,17 @@ static int read_wav(FILE *f, struct wav *w)
         }
         if (fseek(f,next,SEEK_SET)) return -1;
     }
+    /* Validar formato PCM 16 bits, canales y frecuencias soportadas. */
     if (!fmt || !data || w->format!=1 || w->bits!=16 || (w->channels!=1 && w->channels!=2)) return -1;
     if (w->rate!=8000 && w->rate!=16000 && w->rate!=44100) return -1;
     if (w->size < w->channels*2 || w->size%(w->channels*2)) return -1;
     return fseek(f,w->data,SEEK_SET);
 }
+
+/*
+ * Lee un frame (muestra izquierda y derecha de 16 bits con signo) del archivo WAV.
+ * Si el archivo es mono, copia el canal izquierdo en el derecho.
+ */
 static int read_frame(FILE *f, unsigned channels, int *l, int *r)
 {
     unsigned char b[4];
@@ -115,22 +136,34 @@ static int read_frame(FILE *f, unsigned channels, int *l, int *r)
     *r=channels==2 ? (int16_t)le16(b+2) : *l;
     return 0;
 }
+
+/* Lectura y escritura de registros de 32 bits en el puente Lightweight (FPGA). */
 static uint32_t rd(unsigned off) { return *(volatile uint32_t *)(lw+off); }
 static void wr(unsigned off,uint32_t v) { *(volatile uint32_t *)(lw+off)=v; }
+
+/* Retorna el tiempo actual en segundos usando un reloj monotonico. */
 static double now(void)
 {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC,&t);
     return t.tv_sec + t.tv_nsec/1000000000.0;
 }
+
+/* Manejador de senales (SIGINT/SIGTERM) para detener la reproduccion limpiamente. */
 static void on_signal(int sig) { (void)sig; stop=1; }
+
+/* Limpia las FIFOs de salida del controlador de audio (bit CW = 8). */
 static void clear_audio(void) { wr(AUDIO+AUD_CONTROL,8); wr(AUDIO+AUD_CONTROL,0); }
+
+/* Devuelve el numero de frames libres en las FIFOs de escritura (minimo entre L y R). */
 static unsigned audio_space(void)
 {
     uint32_t s=rd(AUDIO+AUD_FIFOSPACE);
     unsigned a=(s>>16)&255,b=(s>>24)&255;
     return a<b?a:b;
 }
+
+/* Espera hasta que haya espacio en la FIFO de audio; falla tras 1 segundo o si stop=1. */
 static int wait_space(void)
 {
     double start=now();
@@ -139,17 +172,26 @@ static int wait_space(void)
     }
     return stop?-1:0;
 }
+
+/* Envia un frame estereo (izquierdo y derecho) a las FIFOs de salida de audio. */
 static void send_frame(int l,int r)
 {
     /* Formato usado en test_hw.c: muestra de 16 bits en la parte alta. */
     wr(AUDIO+AUD_LEFT,(uint32_t)(uint16_t)l<<16);
     wr(AUDIO+AUD_RIGHT,(uint32_t)(uint16_t)r<<16);
 }
+
+/* Muestra los segundos transcurridos en formato MM:SS (BCD) en los displays 7-seg. */
 static void display_time(unsigned seconds)
 {
     unsigned mm=(seconds/60)%100, ss=seconds%60;
     wr(TIME_BCD,((mm/10)<<12)|((mm%10)<<8)|((ss/10)<<4)|(ss%10));
 }
+
+/*
+ * Modo --probe: envia 88200 frames de silencio para medir el tiempo de vaciado
+ * de la FIFO y estimar la frecuencia real de muestreo del codec de audio.
+ */
 static int probe(void)
 {
     unsigned count=88200;
@@ -165,13 +207,15 @@ static int probe(void)
     printf("88200 frames en %.3f s; frecuencia aproximada %.0f Hz\n",elapsed,88200.0/elapsed);
     return 0;
 }
+
+/* Pausa la ejecucion durante la cantidad indicada de milisegundos. */
 static void sleep_ms(int ms)
 {
     struct timespec t = {ms/1000, (ms%1000)*1000000L};
     nanosleep(&t, NULL);
 }
 
-/* El driver atiende la IRQ y guarda la mascara de botones. */
+/* Abre el dispositivo de botones (/dev/fpga_buttons) en modo no bloqueante. */
 static int start_buttons(void)
 {
     button_fd = open("/dev/fpga_buttons", O_RDONLY | O_NONBLOCK);
@@ -184,13 +228,18 @@ static int start_buttons(void)
     return 0;
 }
 
+/* Cierra el descriptor del dispositivo de botones. */
 static void stop_buttons(void)
 {
     if (button_fd >= 0) close(button_fd);
     button_fd = -1;
 }
 
-/* Leer el evento guardado por el driver sin detener el audio. */
+/*
+ * Lee el evento de botones guardado por el driver sin bloquear el audio.
+ * Aplica antirrebote de 150 ms por boton y retorna la mascara de teclas validas
+ * (bit 0..3 -> KEY0..KEY3), 0 si no hubo pulsacion o -1 en caso de error.
+ */
 static int buttons(void)
 {
     unsigned char e;
@@ -209,6 +258,7 @@ static int buttons(void)
     return result;
 }
 
+/* Satura una muestra al rango de 16 bits con signo [-32768, 32767]. */
 static int limit(int x)
 {
     if (x>32767) return 32767;
@@ -216,6 +266,7 @@ static int limit(int x)
     return x;
 }
 
+/* Reinicia el estado de los filtros por software y calcula el retardo de eco (150 ms). */
 static void reset_filter(unsigned rate)
 {
     low[0]=low[1]=0;
@@ -224,7 +275,10 @@ static void reset_filter(unsigned rate)
     echo_len=rate*150/1000;
 }
 
-/* STATUS: bit 0 listo para escribir, bit 1 resultado disponible. */
+/*
+ * Espera a que el modulo FIR de la FPGA active los bits de 'mascara' en FIR_STATUS.
+ * STATUS: bit 0 = listo para escribir entrada, bit 1 = resultado disponible.
+ */
 static int esperar_fir(uint32_t mascara)
 {
     for (int i=0; i<1000000 && !stop; i++) {
@@ -235,6 +289,13 @@ static int esperar_fir(uint32_t mascara)
     return -1;
 }
 
+/*
+ * Aplica el filtro seleccionado a un frame estereo (*l, *r):
+ *   0: Bypass (sin cambios)
+ *   1: Pasa-bajos FIR en hardware (envia y recibe muestras empaquetadas por la FPGA)
+ *   2: Pasa-altos por software (resta componente pasa-bajos exponencial)
+ *   3: Eco por software (mezcla muestra actual con muestra retrasada en bufer circular)
+ */
 static int apply_filter(int *l,int *r)
 {
     if (filter==1) {
@@ -263,6 +324,7 @@ static int apply_filter(int *l,int *r)
     return 0;
 }
 
+/* Escribe una linea de texto (80 columnas) en la fila 'row' del bufer de caracteres VGA. */
 static void vga_line(unsigned row,const char *s)
 {
     if (!vga) return;
@@ -274,6 +336,10 @@ static void vga_line(unsigned row,const char *s)
     }
 }
 
+/*
+ * Actualiza los indicadores visuales: tiempo en displays 7-seg, LEDs de estado/filtro
+ * y la pantalla VGA con informacion de la pista, estado, filtro, volumen y controles.
+ */
 static void show(struct wav *w,const char *name,int track,int count,
                  int state,unsigned seconds)
 {
@@ -296,6 +362,14 @@ static void show(struct wav *w,const char *name,int track,int count,
     vga_line(20,"KEY0 Play/Pausa  KEY1 Stop  KEY2 Anterior  KEY3 Siguiente");
 }
 
+/*
+ * Reproduce una pista WAV completa a la frecuencia 'out_rate' (44100 Hz).
+ * Atiende botones (Play/Pausa, Stop, Anterior, Siguiente), switches de filtro,
+ * lectura opcional de volumen por ADC, actualizacion de VGA/LEDs/7-seg y
+ * remuestreo por interpolacion lineal antes de filtrar y enviar a la FIFO.
+ * Retorna la accion de navegacion resultante (FINISHED, NEXT, PREVIOUS, RESTART o ERROR)
+ * y guarda en *next_state el estado con el que debe iniciar la siguiente iteracion.
+ */
 static int play(FILE *f,struct wav *w,unsigned out_rate,const char *name,
                 int track,int count,int initial_state,int *next_state)
 {
@@ -312,6 +386,7 @@ static int play(FILE *f,struct wav *w,unsigned out_rate,const char *name,
     double last_space=now(), last_adc=0, last_buttons=0;
     uint64_t i=0;
     while (!stop) {
+        /* 1. Consultar botones cada 5 ms (KEY0=Play/Pausa, KEY1=Stop, KEY2=Ant, KEY3=Sig). */
         int e=0;
         double key_time=now();
         if (key_time-last_buttons>=0.005) {
@@ -326,6 +401,8 @@ static int play(FILE *f,struct wav *w,unsigned out_rate,const char *name,
             state=state==PLAYING?PAUSED:PLAYING;
             printf("Estado: %s\n",state==PLAYING?"PLAY":"PAUSA"); fflush(stdout);
         }
+
+        /* 2. Leer switches SW[1:0] para seleccionar filtro y reiniciar su estado al cambiar. */
         int selected=rd(SWITCHES)&3;
         int changed=selected!=filter;
         if (changed) {
@@ -336,12 +413,16 @@ static int play(FILE *f,struct wav *w,unsigned out_rate,const char *name,
             }
             printf("Filtro: %s\n",filters[filter]); fflush(stdout);
         }
+
+        /* 3. Actualizar volumen desde el ADC cada 50 ms si PLAYER_ADC esta habilitado. */
         double t=now();
         if (use_adc && t-last_adc>=0.05) {
             /* ADC_IN0, escala de 0 a 30% para las primeras pruebas. */
             volume=(rd(ADC)&4095)*30/4095;
             last_adc=t;
         }
+
+        /* 4. Refrescar 7-seg, LEDs y VGA solo cuando cambia algun valor visible. */
         unsigned seconds=i/out_rate;
         if (last!=seconds || last_state!=state || changed || last_volume!=volume) {
             show(w,name,track,count,state,seconds);
@@ -352,6 +433,8 @@ static int play(FILE *f,struct wav *w,unsigned out_rate,const char *name,
             /* La FIFO tiene hasta 128 frames: esperar el final del audio. */
             sleep_ms(20); *next_state=PLAYING; return FINISHED;
         }
+
+        /* 5. Remuestrear por interpolacion lineal, filtrar, escalar volumen y enviar a la FIFO. */
         unsigned k=audio_space();
         if (!k) {
             if (t-last_space>1.0) { fprintf(stderr,"FIFO sin espacio\n"); return ERROR; }
@@ -377,6 +460,12 @@ static int play(FILE *f,struct wav *w,unsigned out_rate,const char *name,
     }
     return ERROR;
 }
+
+/*
+ * Punto de entrada: interpreta los argumentos (--probe, --info o lista de WAV a 44100 Hz),
+ * mapea perifericos de la FPGA via /dev/mem (puente Lightweight y VGA),
+ * inicializa botones/ADC, recorre la lista de pistas y libera recursos al salir.
+ */
 int main(int argc,char **argv)
 {
     if (argc<2) {

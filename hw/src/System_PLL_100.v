@@ -1,3 +1,13 @@
+// =============================================================================
+// Modulo: System_PLL_100 (IP altera_pll generado por Quartus)
+// Descripcion:
+//   Sintetiza los relojes principales del sistema a partir de CLOCK_50 (50 MHz):
+//     - outclk_0: 100 MHz (fase 0 ps)     -> reloj principal del sistema Qsys
+//     - outclk_1: 100 MHz (fase -3000 ps) -> reloj de SDRAM (DRAM_CLK) con
+//                                            adelanto de fase para compensar
+//                                            retardo de pistas en la placa
+//     - locked:   indica PLL enganchado; se usa como reset activo en bajo del SoC
+// =============================================================================
 `timescale 1 ps / 1 ps
 module System_PLL_100 (
 		input  wire  refclk,   //  refclk.clk
