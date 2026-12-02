@@ -375,9 +375,9 @@ Las latencias internas se midieron con `sw/player_latency.c` sobre 150 eventos (
 ![Mediciones de latencia de filtro y botones](docs/evidencias/assets/medicion_latencias_botones_filtro.jpeg)
 *Figura 9. Registro de latencias internas durante conmutación de filtros (`Pasa-bajos FIR (HW)`, `Bypass`) y eventos de `KEY0..KEY2`.*
 
-### 4. Reproducción, arranque automático y verificación de memoria VGA
+### 4. Reproducción, arranque automático, montaje físico e interfaz VGA
 
-Se validó la reproducción secuencial de pistas WAV de `8 kHz`, `16 kHz` y `44.1 kHz` con remuestreo a `44.1 kHz`, el control de volumen por `ADC_IN0`, el arranque autónomo de la placa en **~8 segundos** y la escritura de metadatos, estado, filtro y volumen en la memoria de caracteres VGA (comprobada mediante `sw/tests/leer_vga.c`).
+Se validó la reproducción secuencial de pistas WAV de `8 kHz`, `16 kHz` y `44.1 kHz` con remuestreo a `44.1 kHz`, el control de volumen por `ADC_IN0`, el arranque autónomo de la placa en **~8 segundos**, los indicadores físicos en la DE1-SoC (`HEX3..HEX0` y `LEDR`) y la salida de video VGA tanto por lectura de memoria (`sw/tests/leer_vga.c`) como directamente en monitor externo.
 
 ![Inicio de player_v4 con driver de botones](docs/evidencias/assets/player_inicio_con_driver.jpeg)
 *Figura 10. Carga del driver de botones e inicio de `player_v4` leyendo metadatos y frecuencias mixtas (`8`, `16` y `44.1 kHz`).*
@@ -387,6 +387,12 @@ Se validó la reproducción secuencial de pistas WAV de `8 kHz`, `16 kHz` y `44.
 
 ![Verificación de arranque automático y lectura de memoria VGA](docs/evidencias/assets/arranque_auto_y_lectura_vga.jpeg)
 *Figura 12. Estado tras arranque automático: proceso `player_v4` activo, FPGA en `user mode`, reproducción de pista real, volcado de la memoria de caracteres VGA con `./leer_vga` y sumas `md5sum` de los binarios.*
+
+![Montaje físico en la DE1-SoC en ejecución](docs/evidencias/assets/Fpga_test.jpeg)
+*Figura 13. Tarjeta DE1-SoC en operación durante la reproducción: displays de 7 segmentos `HEX3..HEX0` mostrando el tiempo transcurrido (`02:42`), `HEX4..HEX5` apagados, `LEDR0` activo en modo PLAY y salida VGA conectada.*
+
+![Interfaz gráfica VGA en monitor externo](docs/evidencias/assets/VGA_test.jpeg)
+*Figura 14. Validación visual de la interfaz VGA en monitor externo mostrando número de pista, metadatos (título, artista, álbum), tiempo transcurrido/duración, estado, filtro activo, volumen y guía de botones `KEY0..KEY3`.*
 
 ### 5. Video demostrativo
 
